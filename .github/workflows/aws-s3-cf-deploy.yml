@@ -35,7 +35,7 @@ jobs:
           aws-region: us-east-1
 
       - name: Deploy to S3
-        run: aws s3 sync ./build s3://mybucketname --delete
+        run: aws s3 sync ./dist s3://mybucketname --delete
 
       - name: Invalidate CloudFront Cache
         run: aws cloudfront create-invalidation --distribution-id E1FT2PMDU81T7J --paths "/*"
