@@ -186,13 +186,22 @@ Antes de automatizar el flujo, se subieron manualmente los archivos compilados d
 
 ## Fase 3: Autenticación Federada sin Claves (AWS OIDC + IAM)
 
+Para que **GitHub Actions** pueda subir archivos al bucket S3 e invalidar la caché de CloudFront de forma automática, el runner de GitHub necesita autenticarse contra nuestra cuenta de AWS.
+
+La forma tradicional —y desaconsejada— consiste en generar un usuario IAM con claves estáticas (`AWS_ACCESS_KEY_ID` y `AWS_SECRET_ACCESS_KEY`) y guardarlas en los *Secrets* del repositorio. Sin embargo, esas claves no expiran y representan un riesgo grave si se filtran.
+
+La alternativa segura y recomendada por AWS es la **autenticación federada mediante OpenID Connect (OIDC)**:
+1. GitHub Actions solicita un **token JWT temporal** firmado criptográficamente para esa ejecución específica.
+2. AWS IAM verifica ese token contra un **Proveedor de Identidad (IdP)** configurado previamente.
+3. Si las condiciones de la **Trust Policy** coinciden (repositorio, rama o entorno), AWS otorga credenciales temporales mediante `sts:AssumeRoleWithWebIdentity` que expiran al terminar el job.
+
 ### 3.1 Creación del Proveedor de Identidad OIDC para GitHub
 
-Para eliminar el uso de credenciales estáticas (`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`), se configuró un proveedor de identidad **OpenID Connect (OIDC)** en AWS IAM apuntando al emisor oficial de GitHub (`https://token.actions.githubusercontent.com`) con audiencia `sts.amazonaws.com`.
+El primer paso es registrar a GitHub como un proveedor de identidad de confianza dentro de **AWS IAM**, apuntando al emisor oficial (`https://token.actions.githubusercontent.com`) con audiencia `sts.amazonaws.com`. Sin este proveedor, AWS rechazará cualquier token emitido por GitHub Actions.
 
 ### 3.2 Creación del Rol IAM para GitHub Actions
 
-Se creó el rol `gh-action-role` asociado al proveedor OIDC de GitHub, definiendo inicialmente los permisos necesarios para interactuar con S3 y CloudFront.
+Una vez creado el proveedor OIDC, se crea el rol IAM (`gh-action-role`) que será asumido por el pipeline. Este rol actúa como puente: define **quién** puede asumirlo (*Trust Policy*) y **qué acciones** tiene permitido ejecutar en AWS (*Permissions Policy*).
 
 ![Configuración del rol IAM para GitHub Actions](imagenes/role_github.png)
 
@@ -270,16 +279,14 @@ Aplicando el principio de **mínimo privilegio**, se reemplazaron permisos ampli
 
 ## Fase 4: Diseño del Pipeline CI/CD con GitHub Actions
 
-### 4.1 Estructura Base del Workflow
+Con la infraestructura de entrega lista (S3 + CloudFront + Route 53) y la autenticación federada configurada (OIDC + IAM Role), se procede a construir el pipeline de despliegue automático en `.github/workflows/aws-s3-cf-deploy.yml` de forma incremental:
 
-Se diseñó el workflow inicial `.github/workflows/aws-s3-cf-deploy.yml` ejecutando las siguientes etapas:
-1. **Checkout:** Clonado del código con `actions/checkout@v7`.
-2. **Setup Node.js:** Configuración de Node.js v24 con `actions/setup-node@v7`.
-3. **Instalación limpia:** `npm ci` para respetar estrictamente las versiones de `package-lock.json`.
-4. **Compilación:** `npm run build` generando los artefactos estáticos en `./dist`.
-5. **Autenticación OIDC:** `aws-actions/configure-aws-credentials@v6` asumiendo el rol IAM sin claves estáticas.
-6. **Sincronización con S3:** `aws s3 sync ./dist s3://amzn-s3-bucket-ronald-web --delete` para subir archivos nuevos/modificados y purgar archivos obsoletos.
-7. **Invalidación en CloudFront:** `aws cloudfront create-invalidation` para refrescar la caché global.
+1. **Disparador y contexto:** El workflow se ejecuta automáticamente en cada `push` a la rama `main`, mostrando en GitHub Actions qué rama y usuario dispararon el despliegue (`github.ref_name` y `github.actor`).
+2. **Preparación y Build de Astro:** El runner (`ubuntu-latest`) clona el código (`actions/checkout@v7`), configura Node.js 24 (`actions/setup-node@v7`), instala dependencias deterministas con `npm ci` y compila el sitio estático en `./dist` con `npm run build`.
+3. **Autenticación OIDC en AWS:** Mediante `aws-actions/configure-aws-credentials@v6`, el runner intercambia su token JWT por credenciales temporales asumiendo `gh-action-role`.
+4. **Despliegue y Purga de Caché:** Se sincroniza `./dist` hacia S3 con `aws s3 sync --delete` (subiendo cambios nuevos y eliminando archivos obsoletos) y se ejecuta `aws cloudfront create-invalidation` para que los Edge Locations sirvan la nueva versión de inmediato.
+
+### 4.1 Estructura Base del Workflow
 
 ```yaml
 name: AWS S3 and CloudFront Deployment
