@@ -176,7 +176,9 @@ Se aplicó la **Bucket Policy** generada por CloudFront en los permisos del buck
 
 ### 2.6 Despliegue Inicial Manual de la Aplicación
 
-Antes de automatizar el flujo, se validó la entrega de la aplicación estática en **Astro** subida manualmente al bucket y servida de forma segura a través de CloudFront con HTTPS.
+Antes de automatizar el flujo, se subieron manualmente los archivos compilados de la aplicación en **Astro** al bucket S3 y se validó su entrega segura a través de CloudFront con HTTPS.
+
+![Archivos de la aplicación Astro cargados en el bucket S3](imagenes/s3_bucket_astro.png)
 
 ![Visualización inicial del sitio web servido a través de CloudFront](imagenes/web_inicial.png)
 
@@ -208,7 +210,9 @@ A partir del **15 de julio de 2026**, los nuevos repositorios de GitHub emiten u
 
 ### 3.5 Ajuste de la Trust Policy con IDs Numéricos
 
-Se inspeccionaron los metadatos del repositorio para obtener el `user_id` y `repository_id` exactos, y se actualizó la **Trust Policy** del rol IAM para validar criptográficamente el claim `sub` inmutable emitido por el runner de GitHub.
+Se inspeccionaron los metadatos del repositorio para obtener el `user_id` (`132775200`) y `repository_id` (`1480142631`) exactos, y se actualizó la **Trust Policy** del rol IAM para validar criptográficamente el claim `sub` inmutable emitido por el runner de GitHub.
+
+> **Nota técnica:** En la condición `StringLike` de `token.actions.githubusercontent.com:sub` es necesario declarar explícitamente los patrones repetidos cubriendo tanto las ramas (`ref:refs/heads/...`) como los entornos (`environment:...`), ya que la evaluación estricta de AWS IAM requiere coincidencia exacta con el formato de claim emitido en cada contexto de ejecución.
 
 ![Actualización de la Trust Policy del rol IAM con identificadores inmutables](imagenes/change_poilicy_role_github.png)
 
@@ -268,7 +272,7 @@ Aplicando el principio de **mínimo privilegio**, se reemplazaron permisos ampli
 
 ### 4.1 Estructura Base del Workflow
 
-Se diseñó el workflow `.github/workflows/aws-s3-cf-deploy.yml` ejecutando las siguientes etapas:
+Se diseñó el workflow inicial `.github/workflows/aws-s3-cf-deploy.yml` ejecutando las siguientes etapas:
 1. **Checkout:** Clonado del código con `actions/checkout@v7`.
 2. **Setup Node.js:** Configuración de Node.js v24 con `actions/setup-node@v7`.
 3. **Instalación limpia:** `npm ci` para respetar estrictamente las versiones de `package-lock.json`.
@@ -276,6 +280,50 @@ Se diseñó el workflow `.github/workflows/aws-s3-cf-deploy.yml` ejecutando las 
 5. **Autenticación OIDC:** `aws-actions/configure-aws-credentials@v6` asumiendo el rol IAM sin claves estáticas.
 6. **Sincronización con S3:** `aws s3 sync ./dist s3://amzn-s3-bucket-ronald-web --delete` para subir archivos nuevos/modificados y purgar archivos obsoletos.
 7. **Invalidación en CloudFront:** `aws cloudfront create-invalidation` para refrescar la caché global.
+
+```yaml
+name: AWS S3 and CloudFront Deployment
+run-name: Despliegue en ${{ github.ref_name }} por ${{ github.actor }}
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  id-token: write   # Necesario para pedir el JWT a GitHub
+  contents: read    # Necesario para hacer actions/checkout
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Configure setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Project
+        run: npm run build
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::019511185059:role/gh-action-role
+          aws-region: us-east-1
+
+      - name: Deploy to S3
+        run: aws s3 sync ./dist s3://amzn-s3-bucket-ronald-web --delete
+
+      - name: Invalidate CloudFront Cache
+        run: aws cloudfront create-invalidation --distribution-id E1FT2PMDU81T7J --paths "/*"
+```
 
 ### 4.2 Diagnóstico de Error: Permisos de Token OIDC (`id-token: write`)
 
@@ -368,7 +416,35 @@ Al introducir `environment:` en el job, GitHub modifica el formato del claim `su
 
 ![Documentación oficial sobre el formato del claim sub para GitHub Environments](imagenes/documentation_environment.png)
 
-Se actualizó la *Trust Policy* del rol `gh-action-role` en AWS IAM para autorizar los entornos `develop` y `production` de forma explícita.
+Se actualizó la *Trust Policy* del rol `gh-action-role` en AWS IAM para autorizar los entornos `develop` y `production` de forma explícita junto con los identificadores inmutables:
+
+```json
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Principal": {
+                "Federated": "arn:aws:iam::019511185059:oidc-provider/token.actions.githubusercontent.com"
+            },
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {
+                "StringEquals": {
+                    "token.actions.githubusercontent.com:aud": "sts.amazonaws.com"
+                },
+                "StringLike": {
+                    "token.actions.githubusercontent.com:sub": [
+                        "repo:RonaldVillacorta@132775200/aws-s3-cloudfront-github-actions-oidc@1480142631:ref:refs/heads/develop",
+                        "repo:RonaldVillacorta@132775200/aws-s3-cloudfront-github-actions-oidc@1480142631:ref:refs/heads/production",
+                        "repo:RonaldVillacorta@132775200/aws-s3-cloudfront-github-actions-oidc@1480142631:environment:develop",
+                        "repo:RonaldVillacorta@132775200/aws-s3-cloudfront-github-actions-oidc@1480142631:environment:production"
+                    ]
+                }
+            }
+        }
+    ]
+}
+```
 
 ![Trust Policy del rol IAM actualizada para autorizar GitHub Environments](imagenes/trust_policy_role_github.png)
 
