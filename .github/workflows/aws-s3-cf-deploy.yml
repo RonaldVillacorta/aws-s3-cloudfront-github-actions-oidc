@@ -1,0 +1,39 @@
+name: AWS S3 and CloudFront Deployment
+run-name: Despliegue en ${{ github.ref_name }} por ${{ github.actor }}
+
+on:
+  push:
+    branches:
+      - main
+
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name : Checkout code
+        uses: actions/checkout@v7
+
+      - name: Configure setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Project
+        run: npm run build
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::019511185059:role/gh-action-role
+          aws-region: us-east-1
+
+      - name: Deploy to S3
+        run: aws s3 sync ./build s3://mybucketname --delete
+
+      - name: Invalidate CloudFront Cache
+        run: aws cloudfront create-invalidation --distribution-id E1FT2PMDU81T7J --paths "/*"
+
