@@ -4,7 +4,11 @@ run-name: Despliegue en ${{ github.ref_name }} por ${{ github.actor }}
 on:
   push:
     branches:
-      - main
+      - production
+      - develop
+    paths:
+      - 'README.md'
+      - '.gitignore'
 
 permissions:
   id-token: write   # Necesario para pedir el JWT a GitHub
@@ -35,8 +39,10 @@ jobs:
           aws-region: us-east-1
 
       - name: Deploy to S3
-        run: aws s3 sync ./dist s3://amzn-s3-bucket-ronald-web --delete
+        run: aws s3 sync ./dist s3://${{vars.S3_BUCKET_NAME}} --delete
+        # run: aws s3 sync ./dist s3://amzn-s3-bucket-ronald-web-{{vars.ENV}} -> depende si usas 
+        # distintos buckets o cuentas se usa en $ENV que creamos
 
       - name: Invalidate CloudFront Cache
-        run: aws cloudfront create-invalidation --distribution-id E1FT2PMDU81T7J --paths "/*"
+        run: aws cloudfront create-invalidation --distribution-id ${{vars.CLOUDFRONT_DISTRIBUTION_ID}} --paths "/*"
 
