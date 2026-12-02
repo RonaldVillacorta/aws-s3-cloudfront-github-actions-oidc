@@ -6,6 +6,9 @@ on:
     branches:
       - main
 
+permissions:
+  id-token: write   # Necesario para pedir el JWT a GitHub
+  contents: read    # Necesario para hacer actions/checkout
 
 jobs:
   deploy:
